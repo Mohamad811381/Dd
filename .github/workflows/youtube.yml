@@ -16,12 +16,16 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
 
-      - uses: actions/setup-python@v5
+      - name: Setup Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
@@ -29,14 +33,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
+          python -m pip install --upgrade pip
           pip install --upgrade requests yt-dlp
 
       - name: Install Cloudflared
         run: |
-          curl -L --fail -o cloudflared \
+          curl -L --fail \
+            -o cloudflared \
             https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
           chmod +x cloudflared
           sudo mv cloudflared /usr/local/bin/cloudflared
+          cloudflared --version
 
       - name: Check Telegram for 30 minutes
         env:
@@ -44,6 +51,7 @@ jobs:
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: |
           end=$((SECONDS + 1800))
+
           while [ "$SECONDS" -lt "$end" ]; do
             python bot.py
             sleep 15
@@ -54,8 +62,13 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state.json
-          if ! git diff --cached --quiet; then
-            git commit -m "Update bot state"
-            git push
+
+          if [ -f state.json ]; then
+            git add state.json
+
+            if ! git diff --cached --quiet; then
+              git commit -m "Update Telegram bot state"
+              git pull --rebase origin "${GITHUB_REF_NAME}"
+              git push origin "HEAD:${GITHUB_REF_NAME}"
+            fi
           fi
