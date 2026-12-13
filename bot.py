@@ -6,7 +6,6 @@ import secrets
 import subprocess
 import threading
 import time
-import queue
 import mimetypes
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,8 +32,13 @@ DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 DOWNLOAD_DURATION = 1800
 TUNNEL_PORT = 8765
 
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+
 REQUEST = requests.Session()
-REQUEST.headers.update({"User-Agent": "Telegram-Video-Bot/1.0"})
 
 
 # =========================
@@ -52,9 +56,7 @@ def tg(method, **data):
     payload = response.json()
 
     if not payload.get("ok"):
-        raise RuntimeError(
-            f"Telegram API error: {payload}"
-        )
+        raise RuntimeError(f"Telegram API error: {payload}")
 
     return payload["result"]
 
@@ -73,7 +75,7 @@ def read_state():
         data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
 
         if not isinstance(data, dict):
-            raise ValueError("Invalid state format")
+            raise ValueError("Invalid state")
 
         return {
             "offset": max(0, int(data.get("offset", 0)))
@@ -95,7 +97,7 @@ def save_state(state):
 
 
 # =========================
-# URL validation
+# YouTube URL
 # =========================
 
 def extract_youtube_url(text):
@@ -142,10 +144,6 @@ def extract_youtube_url(text):
 # =========================
 
 def download_video(url):
-    """
-    Downloads videos only when the user has permission
-    to download and share them.
-    """
 
     output_template = str(
         DOWNLOAD_DIR / "%(id)s.%(ext)s"
@@ -157,10 +155,22 @@ def download_video(url):
         "--no-warnings",
         "--no-playlist",
         "--no-overwrites",
-        "--format", "bv*+ba/b",
-        "--merge-output-format", "mp4",
-        "--output", output_template,
-        "--print", "after_move:filepath",
+
+        "--user-agent",
+        USER_AGENT,
+
+        "--format",
+        "bv*+ba/b",
+
+        "--merge-output-format",
+        "mp4",
+
+        "--output",
+        output_template,
+
+        "--print",
+        "after_move:filepath",
+
         url
     ]
 
@@ -175,27 +185,22 @@ def download_video(url):
         )
 
     except subprocess.TimeoutExpired:
-        raise RuntimeError(
-            "زمان مجاز دانلود تمام شد."
-        )
+        raise RuntimeError("زمان مجاز دانلود تمام شد.")
 
     except FileNotFoundError:
-        raise RuntimeError(
-            "yt-dlp نصب نیست یا در دسترس نیست."
-        )
+        raise RuntimeError("yt-dlp نصب نیست.")
 
     if result.returncode != 0:
         error = (
             result.stderr.strip()
             or result.stdout.strip()
-            or "خطای نامشخص از yt-dlp"
+            or "Unknown yt-dlp error"
         )
 
         raise RuntimeError(
             "خطای واقعی yt-dlp:\n" + error[-2500:]
         )
 
-    # The after_move output contains the final file path.
     candidates = [
         line.strip()
         for line in result.stdout.splitlines()
@@ -212,19 +217,14 @@ def download_video(url):
             break
 
     if file_path is None:
-        raise RuntimeError(
-            "دانلود تمام شد، اما فایل خروجی پیدا نشد."
-        )
+        raise RuntimeError("فایل خروجی پیدا نشد.")
 
-    # Make sure the file is inside our download directory.
     try:
         file_path.resolve().relative_to(
             DOWNLOAD_DIR.resolve()
         )
     except ValueError:
-        raise RuntimeError(
-            "مسیر فایل خروجی معتبر نیست."
-        )
+        raise RuntimeError("مسیر فایل خروجی نامعتبر است.")
 
     if file_path.stat().st_size == 0:
         raise RuntimeError("فایل دانلودشده خالی است.")
@@ -233,10 +233,11 @@ def download_video(url):
 
 
 # =========================
-# Telegram updates
+# Telegram Updates
 # =========================
 
 def handle_updates(state):
+
     updates = tg(
         "getUpdates",
         offset=state["offset"],
@@ -247,6 +248,7 @@ def handle_updates(state):
     jobs = []
 
     for update in updates:
+
         state["offset"] = update["update_id"] + 1
 
         message = update.get("message", {})
@@ -282,18 +284,15 @@ def handle_updates(state):
             )
 
         else:
-            send(
-                "لطفاً یک لینک معتبر YouTube بفرست."
-            )
+            send("لطفاً لینک معتبر YouTube بفرست.")
 
-    # Save the offset before starting downloads.
     save_state(state)
 
     return jobs
 
 
 # =========================
-# Temporary file server
+# Secure File Server
 # =========================
 
 def create_handler(access_token, allowed_files):
@@ -311,11 +310,9 @@ def create_handler(access_token, allowed_files):
 
         def serve_file(self, head_only=False):
 
-            parsed = urlparse(self.path)
-
             parts = [
                 unquote(part)
-                for part in parsed.path.split("/")
+                for part in urlparse(self.path).path.split("/")
                 if part
             ]
 
@@ -332,7 +329,6 @@ def create_handler(access_token, allowed_files):
                 self.send_error(404)
                 return
 
-            # Only files generated by this run are allowed.
             if filename not in allowed_files:
                 self.send_error(404)
                 return
@@ -352,22 +348,27 @@ def create_handler(access_token, allowed_files):
                 )
 
                 self.send_response(200)
+
                 self.send_header(
                     "Content-Type",
                     content_type
                 )
+
                 self.send_header(
                     "Content-Length",
                     str(file_size)
                 )
+
                 self.send_header(
                     "Content-Disposition",
                     f'attachment; filename="{quote(file_path.name)}"'
                 )
+
                 self.send_header(
                     "Cache-Control",
                     "no-store"
                 )
+
                 self.end_headers()
 
                 if head_only:
@@ -382,10 +383,7 @@ def create_handler(access_token, allowed_files):
 
                         self.wfile.write(chunk)
 
-            except (BrokenPipeError, ConnectionResetError):
-                pass
-
-            except OSError:
+            except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
 
     return SecureHandler
@@ -413,11 +411,9 @@ def start_cloudflare_tunnel():
         )
 
     except FileNotFoundError:
-        raise RuntimeError(
-            "cloudflared نصب نیست."
-        )
+        raise RuntimeError("cloudflared نصب نیست.")
 
-    output_queue = queue.Queue()
+    output_queue = __import__("queue").Queue()
 
     def read_output():
         try:
@@ -440,7 +436,7 @@ def start_cloudflare_tunnel():
 
         try:
             line = output_queue.get(timeout=1)
-        except queue.Empty:
+        except Exception:
             continue
 
         if line is None:
@@ -478,10 +474,7 @@ def main():
         jobs = handle_updates(state)
 
     except Exception as error:
-        print(
-            "Telegram update error:",
-            repr(error)
-        )
+        print("Telegram error:", repr(error))
         return
 
     if not jobs:
@@ -506,10 +499,7 @@ def main():
 
             error_text = str(error)
 
-            print(
-                "Download error:",
-                error_text
-            )
+            print("Download error:", error_text)
 
             try:
                 send(
@@ -526,6 +516,7 @@ def main():
     tunnel_process = None
 
     try:
+
         access_token = secrets.token_urlsafe(24)
 
         allowed_files = {
@@ -543,12 +534,10 @@ def main():
             handler
         )
 
-        server_thread = threading.Thread(
+        threading.Thread(
             target=server.serve_forever,
             daemon=True
-        )
-
-        server_thread.start()
+        ).start()
 
         tunnel_process, public_url = (
             start_cloudflare_tunnel()
@@ -568,18 +557,13 @@ def main():
                 + "\n\nاعتبار لینک: ۳۰ دقیقه"
             )
 
-        print(
-            "Temporary links are active for 30 minutes."
-        )
+        print("Serving files for 30 minutes.")
 
         time.sleep(DOWNLOAD_DURATION)
 
     except Exception as error:
 
-        print(
-            "Tunnel error:",
-            repr(error)
-        )
+        print("Tunnel error:", repr(error))
 
         try:
             send(
@@ -604,17 +588,13 @@ def main():
             server.shutdown()
             server.server_close()
 
-        # Delete temporary downloaded files.
         for file_path in DOWNLOAD_DIR.iterdir():
 
             try:
                 if file_path.is_file():
                     file_path.unlink()
             except OSError as error:
-                print(
-                    "File cleanup error:",
-                    repr(error)
-                )
+                print("Cleanup error:", repr(error))
 
         print("Temporary files deleted.")
 
