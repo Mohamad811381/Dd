@@ -17,6 +17,7 @@ jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+
     steps:
       - uses: actions/checkout@v4
 
@@ -28,8 +29,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
-          python -m pip install --upgrade pip
-          pip install requests yt-dlp
+          pip install --upgrade requests yt-dlp
 
       - name: Install Cloudflared
         run: |
@@ -38,11 +38,16 @@ jobs:
           chmod +x cloudflared
           sudo mv cloudflared /usr/local/bin/cloudflared
 
-      - name: Process Telegram links
+      - name: Check Telegram for 30 minutes
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
-        run: python bot.py
+        run: |
+          end=$((SECONDS + 1800))
+          while [ "$SECONDS" -lt "$end" ]; do
+            python bot.py
+            sleep 15
+          done
 
       - name: Save Telegram offset
         if: always()
